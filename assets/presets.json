@@ -1,0 +1,9 @@
+[
+  { "id": "preset_20x20", "name": "20x20 cm (Spread 40x20)", "unit": "cm", "dpi": 300, "singleWidth": 20, "singleHeight": 20, "spreadWidth": 40, "spreadHeight": 20, "bindingType": "layflat", "bleedMm": 3, "safeMarginMm": 10, "gutterWarningMm": 8 },
+  { "id": "preset_25x25", "name": "25x25 cm (Spread 50x25)", "unit": "cm", "dpi": 300, "singleWidth": 25, "singleHeight": 25, "spreadWidth": 50, "spreadHeight": 25, "bindingType": "layflat", "bleedMm": 3, "safeMarginMm": 12, "gutterWarningMm": 10 },
+  { "id": "preset_30x30", "name": "30x30 cm (Spread 60x30 - Cưới chuẩn)", "unit": "cm", "dpi": 300, "singleWidth": 30, "singleHeight": 30, "spreadWidth": 60, "spreadHeight": 30, "bindingType": "layflat", "bleedMm": 3, "safeMarginMm": 12, "gutterWarningMm": 10 },
+  { "id": "preset_20x30", "name": "20x30 cm Đứng (Spread 40x30)", "unit": "cm", "dpi": 300, "singleWidth": 20, "singleHeight": 30, "spreadWidth": 40, "spreadHeight": 30, "bindingType": "layflat", "bleedMm": 3, "safeMarginMm": 12, "gutterWarningMm": 10 },
+  { "id": "preset_30x25", "name": "30x25 cm Ngang (Spread 60x25)", "unit": "cm", "dpi": 300, "singleWidth": 30, "singleHeight": 25, "spreadWidth": 60, "spreadHeight": 25, "bindingType": "layflat", "bleedMm": 3, "safeMarginMm": 12, "gutterWarningMm": 10 },
+  { "id": "preset_35x25", "name": "35x25 cm Ngang Lớn (Spread 70x25)", "unit": "cm", "dpi": 300, "singleWidth": 35, "singleHeight": 25, "spreadWidth": 70, "spreadHeight": 25, "bindingType": "layflat", "bleedMm": 3, "safeMarginMm": 15, "gutterWarningMm": 12 },
+  { "id": "preset_30x40", "name": "30x40 cm Khổ Lớn (Spread 60x40)", "unit": "cm", "dpi": 300, "singleWidth": 30, "singleHeight": 40, "spreadWidth": 60, "spreadHeight": 40, "bindingType": "layflat", "bleedMm": 5, "safeMarginMm": 15, "gutterWarningMm": 12 }
+]

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 88" width="440" height="88">
+  <text x="220" y="42" text-anchor="middle" fill="#1F1F24" font-family="Inter, Arial, sans-serif" font-size="22" letter-spacing="10" font-weight="300">THE BEGINNING</text>
+  <line x1="70" y1="62" x2="185" y2="62" stroke="#1F1F24" stroke-width="0.9" opacity="0.55"/>
+  <text x="220" y="66" text-anchor="middle" fill="#1F1F24" font-family="Georgia, serif" font-style="italic" font-size="13">of forever</text>
+  <line x1="255" y1="62" x2="370" y2="62" stroke="#1F1F24" stroke-width="0.9" opacity="0.55"/>
+</svg>

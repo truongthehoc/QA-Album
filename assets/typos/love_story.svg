@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 110" width="420" height="110">
+  <text x="210" y="34" text-anchor="middle" fill="#1F1F24" font-family="Inter, Arial, sans-serif" font-size="13" letter-spacing="7" font-weight="500">OUR</text>
+  <text x="210" y="76" text-anchor="middle" fill="#1F1F24" font-family="Georgia, 'Times New Roman', serif" font-size="44" letter-spacing="2">Love Story</text>
+  <line x1="150" y1="92" x2="270" y2="92" stroke="#1F1F24" stroke-width="1" opacity="0.5"/>
+</svg>

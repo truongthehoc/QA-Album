@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100" width="400" height="100">
+  <rect x="20" y="14" width="360" height="72" rx="2" fill="none" stroke="#1F1F24" stroke-width="1.2" opacity="0.55"/>
+  <text x="200" y="56" text-anchor="middle" fill="#1F1F24" font-family="Georgia, 'Times New Roman', serif" font-size="34" letter-spacing="5">JUST MARRIED</text>
+  <text x="200" y="75" text-anchor="middle" fill="#1F1F24" font-family="Inter, Arial, sans-serif" font-size="10" letter-spacing="5" opacity="0.7">EST. 2026</text>
+</svg>
