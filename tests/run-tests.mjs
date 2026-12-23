@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -15,6 +17,18 @@ const { PDFDocument } = require('pdf-lib');
 const { readPsd } = require('ag-psd');
 const { scanAndCacheImages } = require(path.join(repoRoot, 'dist-electron/services/imageScanner.js'));
 const { exportAlbum } = require(path.join(repoRoot, 'dist-electron/services/exportEngine.js'));
+const {
+  getMachineId,
+  signLicensePayload,
+  verifyLicenseKeyOffline,
+  activateLicenseKey,
+  getStoredLicenseStatus,
+  deactivateLicense,
+} = require(path.join(repoRoot, 'dist-electron/services/licenseService.js'));
+const {
+  compareSemver,
+  checkForAppUpdate,
+} = require(path.join(repoRoot, 'dist-electron/services/updateService.js'));
 
 let passed = 0;
 let failed = 0;
@@ -233,6 +247,218 @@ async function runBackendTests() {
   }
 }
 
+async function runLicenseTests() {
+  const licDir = await fs.mkdtemp(path.join(os.tmpdir(), 'albumflow-lic-'));
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const testMachineId = 'AF-1122-3344-5566';
+
+  try {
+    await test('licenseService: getMachineId produces deterministic AF-XXXX-XXXX-XXXX', () => {
+      const m1 = getMachineId();
+      const m2 = getMachineId();
+      assert.equal(m1, m2);
+      assert.match(m1, /^AF-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/);
+      return m1;
+    });
+
+    await test('licenseService: Ed25519 offline verify accepts valid lifetime & dated keys and rejects tampered/expired/wrong-machine', () => {
+      const validKey = signLicensePayload(
+        { v: 1, id: 'LIC-TEST-01', plan: 'PRO', holder: 'Studio A', machineId: testMachineId, exp: null, iat: '2026-12-23' },
+        privateKey
+      );
+      const ok = verifyLicenseKeyOffline(validKey, testMachineId, { publicKeyPem: publicKey });
+      assert.equal(ok.valid, true);
+      assert.equal(ok.payload?.plan, 'PRO');
+
+      // Wrong machine
+      const wrongMachine = verifyLicenseKeyOffline(validKey, 'AF-9999-8888-7777', { publicKeyPem: publicKey });
+      assert.equal(wrongMachine.valid, false);
+      assert.equal(wrongMachine.reason, 'machine_mismatch');
+
+      // Tampered payload
+      const [prefixAndPayload, sig] = validKey.split('.');
+      const tampered = `${prefixAndPayload.slice(0, -1)}A.${sig}`;
+      const badSig = verifyLicenseKeyOffline(tampered, testMachineId, { publicKeyPem: publicKey });
+      assert.equal(badSig.valid, false);
+      assert.equal(badSig.reason, 'invalid');
+
+      // Expired key
+      const expiredKey = signLicensePayload(
+        { v: 1, id: 'LIC-TEST-02', plan: 'PRO', holder: 'Expired', machineId: '*', exp: '2025-01-01', iat: '2024-01-01' },
+        privateKey
+      );
+      const expRes = verifyLicenseKeyOffline(expiredKey, testMachineId, {
+        publicKeyPem: publicKey,
+        now: new Date('2026-12-23T00:00:00Z'),
+      });
+      assert.equal(expRes.valid, false);
+      assert.equal(expRes.reason, 'expired');
+      return 'Valid, machine_mismatch, tampered, expired all verified';
+    });
+
+    await test('licenseService: activation, persistence, clock rollback detection, and deactivation lifecycle', async () => {
+      const timedKey = signLicensePayload(
+        { v: 1, id: 'LIC-TIME-01', plan: 'STUDIO', holder: 'Studio B', machineId: testMachineId, exp: '2027-12-31', iat: '2026-12-23' },
+        privateKey
+      );
+      const act = await activateLicenseKey(
+        licDir,
+        { key: timedKey },
+        { machineId: testMachineId, publicKeyPem: publicKey, now: new Date('2026-12-23T00:00:00Z') }
+      );
+      assert.equal(act.success, true);
+      assert.equal(act.status.verifiedMode, 'offline');
+      assert.equal(act.status.plan, 'STUDIO');
+
+      // Reload from disk normally
+      const loaded = await getStoredLicenseStatus(licDir, {
+        machineId: testMachineId,
+        publicKeyPem: publicKey,
+        now: new Date('2026-12-24T00:00:00Z'),
+      });
+      assert.equal(loaded.valid, true);
+
+      // Simulate 5-day clock rollback -> must detect clock_tampered!
+      const rolledBack = await getStoredLicenseStatus(licDir, {
+        machineId: testMachineId,
+        publicKeyPem: publicKey,
+        now: new Date('2026-12-18T00:00:00Z'),
+      });
+      assert.equal(rolledBack.valid, false);
+      assert.equal(rolledBack.status, 'clock_tampered');
+
+      // Deactivate cleanly
+      const deact = await deactivateLicense(licDir, { machineId: testMachineId });
+      assert.equal(deact.valid, false);
+      assert.equal(deact.status, 'unlicensed');
+      return 'Activate -> Persist -> Clock-tamper guard -> Deactivate OK';
+    });
+
+    await test('licenseService: Hybrid Online API (approve, revoke, and offline fallback when unreachable)', async () => {
+      let allowOnline = true;
+      const server = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/activate' && req.method === 'POST') {
+          if (allowOnline) {
+            res.end(JSON.stringify({ valid: true, message: 'OK' }));
+          } else {
+            res.statusCode = 403;
+            res.end(JSON.stringify({ valid: false, message: 'Key đã bị thu hồi trên máy chủ.' }));
+          }
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const apiUrl = `http://127.0.0.1:${port}`;
+
+      try {
+        const key = signLicensePayload(
+          { v: 1, id: 'LIC-HYBRID-01', plan: 'PRO', holder: 'Hybrid User', machineId: '*', exp: null, iat: '2026-12-23' },
+          privateKey
+        );
+
+        // 1. Online approved
+        const resOnline = await activateLicenseKey(licDir, { key, apiUrl }, { machineId: testMachineId, publicKeyPem: publicKey });
+        assert.equal(resOnline.success, true);
+        assert.equal(resOnline.status.verifiedMode, 'online');
+
+        // 2. Online revoked
+        allowOnline = false;
+        const resRevoked = await activateLicenseKey(licDir, { key, apiUrl }, { machineId: testMachineId, publicKeyPem: publicKey });
+        assert.equal(resRevoked.success, false);
+        assert.ok(resRevoked.message.includes('thu hồi'));
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+
+      // 3. Server unreachable -> graceful fallback to offline Ed25519!
+      const key2 = signLicensePayload(
+        { v: 1, id: 'LIC-HYBRID-02', plan: 'PRO', holder: 'Offline Fallback', machineId: '*', exp: null, iat: '2026-12-23' },
+        privateKey
+      );
+      const resFallback = await activateLicenseKey(
+        licDir,
+        { key: key2, apiUrl: 'http://127.0.0.1:1' },
+        { machineId: testMachineId, publicKeyPem: publicKey }
+      );
+      assert.equal(resFallback.success, true);
+      assert.equal(resFallback.status.verifiedMode, 'offline');
+      return 'Online approve, Online revoke, Offline fallback all verified';
+    });
+  } finally {
+    await fs.rm(licDir, { recursive: true, force: true });
+  }
+}
+
+async function runUpdateTests() {
+  await test('updateService: compareSemver handles v-prefix, multi-digit, and prerelease', () => {
+    assert.ok(compareSemver('0.2.0', '0.1.0') > 0);
+    assert.ok(compareSemver('v1.10.0', '1.2.9') > 0);
+    assert.equal(compareSemver('v0.1.0', '0.1.0'), 0);
+    assert.ok(compareSemver('0.1.0', '0.1.0-beta.1') > 0);
+    assert.ok(compareSemver('0.1.0-beta.1', '0.1.0') < 0);
+    return 'SemVer comparisons OK';
+  });
+
+  await test('updateService: detects new version from custom manifest, ignores up-to-date, handles unreachable', async () => {
+    const server = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/new.json') {
+        res.end(
+          JSON.stringify({
+            version: '0.2.5',
+            releaseName: 'AlbumFlow Studio v0.2.5',
+            releaseNotes: '- Thêm 20 mẫu layout mới\n- Cải thiện tốc độ xuất PSD 300 DPI',
+            downloadUrl: 'https://github.com/truongthehoc/QA-Album/releases/tag/v0.2.5',
+            publishedAt: '2026-12-23T00:00:00Z',
+            mandatory: true,
+          })
+        );
+        return;
+      }
+      if (req.url === '/same.json') {
+        res.end(JSON.stringify({ version: '0.1.0', releaseNotes: 'Current' }));
+        return;
+      }
+      res.statusCode = 500;
+      res.end('err');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      const hasNew = await checkForAppUpdate('0.1.0', {
+        customUrl: `http://127.0.0.1:${port}/new.json`,
+      });
+      assert.equal(hasNew.hasUpdate, true);
+      assert.equal(hasNew.latestVersion, '0.2.5');
+      assert.equal(hasNew.mandatory, true);
+      assert.ok(hasNew.releaseNotes.includes('20 mẫu layout'));
+
+      const same = await checkForAppUpdate('0.1.0', {
+        customUrl: `http://127.0.0.1:${port}/same.json`,
+      });
+      assert.equal(same.hasUpdate, false);
+      assert.equal(same.error, undefined);
+
+      const errRes = await checkForAppUpdate('0.1.0', {
+        customUrl: 'http://127.0.0.1:1/unreachable.json',
+        timeoutMs: 1000,
+      });
+      assert.equal(errRes.hasUpdate, false);
+      assert.ok(errRes.error && errRes.error.length > 0);
+      return 'New update (v0.2.5), up-to-date, and offline error verified';
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+}
+
 async function runFrontendTests() {
   const server = await createServer({
     root: repoRoot,
@@ -251,6 +477,8 @@ async function runFrontendTests() {
 }
 
 await runBackendTests();
+await runLicenseTests();
+await runUpdateTests();
 await runFrontendTests();
 
 console.log(`\n=== TEST SUITE SUMMARY: ${passed} passed, ${failed} failed ===`);

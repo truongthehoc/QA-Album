@@ -23,6 +23,12 @@ contextBridge.exposeInMainWorld('albumflow', {
   saveProject: (defaultName: string, content: string) =>
     ipcRenderer.invoke('project:save', { defaultName, content }),
   openProject: () => ipcRenderer.invoke('project:open'),
+  getLicenseStatus: () => ipcRenderer.invoke('license:getStatus'),
+  activateLicense: (payload: { key: string; apiUrl?: string }) =>
+    ipcRenderer.invoke('license:activate', payload),
+  deactivateLicense: () => ipcRenderer.invoke('license:deactivate'),
+  checkForUpdate: (customUrl?: string) => ipcRenderer.invoke('update:check', { customUrl }),
+  openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   getPresets: () => ipcRenderer.invoke('assets:getPresets'),
   getTemplates: () => ipcRenderer.invoke('assets:getTemplates'),
 });

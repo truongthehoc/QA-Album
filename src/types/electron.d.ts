@@ -67,6 +67,43 @@ export interface ExportResult {
   errors: Array<{ spreadIndex: number; error: string }>;
 }
 
+export type LicensePlan = 'PRO' | 'STUDIO' | 'TRIAL';
+
+export interface LicenseStatus {
+  valid: boolean;
+  status: 'active' | 'unlicensed' | 'expired' | 'invalid' | 'machine_mismatch' | 'clock_tampered';
+  machineId: string;
+  plan: LicensePlan | null;
+  holder: string | null;
+  licenseId: string | null;
+  expiresAt: string | null;
+  isLifetime: boolean;
+  daysRemaining: number | null;
+  verifiedMode: 'offline' | 'online' | null;
+  apiUrl: string;
+  message: string;
+}
+
+export interface ActivateLicenseResult {
+  success: boolean;
+  status: LicenseStatus;
+  message: string;
+}
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  downloadUrl: string;
+  publishedAt: string | null;
+  mandatory: boolean;
+  checkedAt: string;
+  source: 'github' | 'custom';
+  error?: string;
+}
+
 export interface AlbumFlowAPI {
   isElectron: boolean;
   selectFolder: () => Promise<string | null>;
@@ -76,13 +113,19 @@ export interface AlbumFlowAPI {
   exportAlbum: (payload: ExportRequestPayload) => Promise<ExportResult>;
   onExportProgress: (callback: (progress: ExportProgress) => void) => () => void;
   openPath: (targetPath: string) => Promise<string>;
+  openExternal: (url: string) => Promise<boolean>;
   saveProject: (defaultName: string, content: string) => Promise<string | null>;
   openProject: () => Promise<{ filePath: string; content: string } | null>;
+  getLicenseStatus: () => Promise<LicenseStatus>;
+  activateLicense: (payload: { key: string; apiUrl?: string }) => Promise<ActivateLicenseResult>;
+  deactivateLicense: () => Promise<LicenseStatus>;
+  checkForUpdate: (customUrl?: string) => Promise<UpdateCheckResult>;
   getPresets: () => Promise<AlbumPreset[]>;
   getTemplates: () => Promise<LayoutTemplate[]>;
 }
 
 declare global {
+  const __APP_VERSION__: string;
   interface Window {
     albumflow?: AlbumFlowAPI;
   }

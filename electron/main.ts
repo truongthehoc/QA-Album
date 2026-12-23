@@ -4,6 +4,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { scanAndCacheImages } from './services/imageScanner';
 import { exportAlbum, type ExportRequest } from './services/exportEngine';
+import {
+  activateLicenseKey,
+  deactivateLicense,
+  getStoredLicenseStatus,
+  type ActivateLicenseRequest,
+} from './services/licenseService';
+import { checkForAppUpdate } from './services/updateService';
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL);
 
@@ -28,6 +35,10 @@ function getAssetsDir(): string {
 
 function getThumbCacheDir(): string {
   return path.join(app.getPath('userData'), 'thumb-cache');
+}
+
+function getLicenseStorageDir(): string {
+  return path.join(app.getPath('userData'), 'license');
 }
 
 function createMainWindow(): BrowserWindow {
@@ -66,6 +77,28 @@ function registerThumbProtocol(): void {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('update:check', async (_event, payload?: { customUrl?: string }) => {
+    return checkForAppUpdate(app.getVersion(), { customUrl: payload?.customUrl });
+  });
+
+  ipcMain.handle('shell:openExternal', async (_event, targetUrl: string) => {
+    if (!/^https?:\/\//i.test(targetUrl)) return false;
+    await shell.openExternal(targetUrl);
+    return true;
+  });
+
+  ipcMain.handle('license:getStatus', async () => {
+    return getStoredLicenseStatus(getLicenseStorageDir());
+  });
+
+  ipcMain.handle('license:activate', async (_event, payload: ActivateLicenseRequest) => {
+    return activateLicenseKey(getLicenseStorageDir(), payload);
+  });
+
+  ipcMain.handle('license:deactivate', async () => {
+    return deactivateLicense(getLicenseStorageDir());
+  });
+
   ipcMain.handle('dialog:selectFolder', async () => {
     const res = await dialog.showOpenDialog({
       properties: ['openDirectory'],
@@ -113,6 +146,20 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('export:run', async (event, payload: ExportRequest) => {
+    const licenseStatus = await getStoredLicenseStatus(getLicenseStorageDir());
+    if (!licenseStatus.valid) {
+      return {
+        success: false,
+        outputFiles: [],
+        errors: [
+          {
+            spreadIndex: 0,
+            error: `LICENSE_REQUIRED: ${licenseStatus.message}`,
+          },
+        ],
+      };
+    }
+
     return exportAlbum(payload, (progress) => {
       if (!event.sender.isDestroyed()) {
         event.sender.send('export:progress', progress);

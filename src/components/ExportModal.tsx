@@ -6,11 +6,15 @@ import {
   FileImage,
   FileText,
   FolderOpen,
+  KeyRound,
   Layers,
   Loader2,
+  Lock,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useAlbumStore } from '@/store/useAlbumStore';
+import { useLicenseStore } from '@/store/useLicenseStore';
 import { resolveSpreadSlots } from '@/utils/layoutMatcher';
 import type {
   ExportFormat,
@@ -22,6 +26,7 @@ import type {
 interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenLicense: () => void;
 }
 
 const FORMAT_OPTIONS: Array<{
@@ -36,7 +41,11 @@ const FORMAT_OPTIONS: Array<{
   { id: 'psd', label: 'PSD Tách Layer', desc: 'ag-psd: Background, Photo_i, Typo', icon: Layers },
 ];
 
-export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => {
+export const ExportModal: React.FC<ExportModalProps> = ({
+  isOpen,
+  onClose,
+  onOpenLicense,
+}) => {
   const [format, setFormat] = useState<ExportFormat>('jpg');
   const [scope, setScope] = useState<'all' | 'current'>('all');
   const [includeBleed, setIncludeBleed] = useState(false);
@@ -50,6 +59,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
   const templates = useAlbumStore((s) => s.templates);
   const setProjectName = useAlbumStore((s) => s.setProjectName);
   const setStatusMessage = useAlbumStore((s) => s.setStatusMessage);
+  const license = useLicenseStore((s) => s.license);
 
   useEffect(() => {
     if (!isOpen || !window.albumflow?.onExportProgress) return;
@@ -75,6 +85,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
     setResult(null);
     setInfoMsg(null);
     setProgress(null);
+
+    if (!license.valid) {
+      onOpenLicense();
+      return;
+    }
 
     if (!window.albumflow?.isElectron) {
       setInfoMsg(
@@ -165,7 +180,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#2E2E35] flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-[#F2F2F5]">Xuất Album In Ấn (300 DPI)</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-[#F2F2F5]">Xuất Album In Ấn (300 DPI)</h2>
+              {license.valid && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/40 text-[10px] font-semibold text-[#86EFAC]">
+                  <ShieldCheck className="w-3 h-3" />
+                  {license.plan}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-[#8B8B95]">
               {targetSpreads.length} trang đôi • {totalWidthCm.toFixed(1)}×{totalHeightCm.toFixed(1)}{' '}
               cm ({pxW}×{pxH} px)
@@ -182,6 +205,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
 
         {/* Body */}
         <div className="p-5 space-y-4">
+          {/* Trial Lock Banner when unlicensed */}
+          {!license.valid && (
+            <div className="p-3 rounded-lg bg-[#D4A853]/12 border border-[#D4A853]/45 flex items-start gap-2.5 text-xs text-[#F3D792]">
+              <Lock className="w-4 h-4 shrink-0 mt-0.5 text-[#D4A853]" />
+              <div className="space-y-0.5">
+                <div className="font-semibold">Cần kích hoạt Key bản quyền để xuất file</div>
+                <p className="text-[11px] text-[#F3D792]/85 leading-snug">
+                  Chế độ Dùng thử cho phép dàn trang, chỉnh Typo và Preview không giới hạn nhưng khóa xuất file 300 DPI.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Project name & export scope */}
           <div className="grid grid-cols-2 gap-3">
             <label className="space-y-1">
@@ -354,24 +390,35 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
           >
             Đóng
           </button>
-          <button
-            type="button"
-            onClick={handleRunExport}
-            disabled={isExporting}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E5BC6A] text-[#121214] text-xs font-semibold disabled:opacity-50"
-          >
-            {isExporting ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Đang xuất 300 DPI...
-              </>
-            ) : (
-              <>
-                <Download className="w-3.5 h-3.5" />
-                Chọn thư mục & Xuất
-              </>
-            )}
-          </button>
+          {license.valid ? (
+            <button
+              type="button"
+              onClick={handleRunExport}
+              disabled={isExporting}
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E5BC6A] text-[#121214] text-xs font-semibold disabled:opacity-50"
+            >
+              {isExporting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Đang xuất 300 DPI...
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  Chọn thư mục & Xuất
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenLicense}
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E5BC6A] text-[#121214] text-xs font-semibold"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Kích hoạt Key để Xuất
+            </button>
+          )}
         </div>
       </div>
     </div>

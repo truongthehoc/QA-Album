@@ -11,6 +11,8 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "npm run build:electron && node tests/run-tests.mjs",
+    "keygen": "node scripts/keygen.mjs",
+    "keygen:init": "node scripts/keygen.mjs --init",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -1,15 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowUpCircle, X } from 'lucide-react';
 import { TopBar } from '@/components/TopBar';
 import { LeftSidebar } from '@/components/LeftSidebar';
 import { SpreadCanvas } from '@/components/SpreadCanvas';
 import { Filmstrip } from '@/components/Filmstrip';
 import { PreviewModal } from '@/components/PreviewModal';
 import { ExportModal } from '@/components/ExportModal';
+import { LicenseModal } from '@/components/LicenseModal';
+import { UpdateModal } from '@/components/UpdateModal';
 import { useAlbumStore } from '@/store/useAlbumStore';
+import { useLicenseStore } from '@/store/useLicenseStore';
+import { useUpdateStore } from '@/store/useUpdateStore';
 
 export const App: React.FC = () => {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isLicenseOpen, setIsLicenseOpen] = useState(false);
+  const [isUpdateOpen, setIsUpdateOpen] = useState(false);
 
   const undo = useAlbumStore((s) => s.undo);
   const redo = useAlbumStore((s) => s.redo);
@@ -19,6 +26,25 @@ export const App: React.FC = () => {
   const setPresetsAndTemplates = useAlbumStore((s) => s.setPresetsAndTemplates);
   const exportProjectJson = useAlbumStore((s) => s.exportProjectJson);
   const setStatusMessage = useAlbumStore((s) => s.setStatusMessage);
+  const refreshLicense = useLicenseStore((s) => s.refreshLicense);
+
+  const updateInfo = useUpdateStore((s) => s.updateInfo);
+  const dismissedVersion = useUpdateStore((s) => s.dismissedVersion);
+  const checkForUpdate = useUpdateStore((s) => s.checkForUpdate);
+  const dismissUpdate = useUpdateStore((s) => s.dismissUpdate);
+
+  // Hydrate license status on startup
+  useEffect(() => {
+    void refreshLicense();
+  }, [refreshLicense]);
+
+  // Automatic background update check shortly after launch
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void checkForUpdate();
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [checkForUpdate]);
 
   // Hydrate dynamic presets & templates from Electron assets directory when running on Desktop
   useEffect(() => {
@@ -68,6 +94,14 @@ export const App: React.FC = () => {
         target?.tagName === 'SELECT';
 
       if (e.key === 'Escape') {
+        if (isUpdateOpen) {
+          setIsUpdateOpen(false);
+          return;
+        }
+        if (isLicenseOpen) {
+          setIsLicenseOpen(false);
+          return;
+        }
         if (isPreviewOpen) {
           setIsPreviewOpen(false);
           return;
@@ -155,24 +189,77 @@ export const App: React.FC = () => {
     setCroppingSlotId,
     setSelectedSlotId,
     setSelectedTypoId,
+    isUpdateOpen,
+    isLicenseOpen,
     isPreviewOpen,
     isExportOpen,
   ]);
+
+  const showUpdateBanner = Boolean(
+    updateInfo?.hasUpdate &&
+      (updateInfo.mandatory || dismissedVersion !== updateInfo.latestVersion)
+  );
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#121214] text-[#F2F2F5] overflow-hidden">
       <TopBar
         onOpenPreview={() => setIsPreviewOpen(true)}
         onOpenExport={() => setIsExportOpen(true)}
+        onOpenLicense={() => setIsLicenseOpen(true)}
+        onOpenUpdate={() => setIsUpdateOpen(true)}
         onSaveProject={handleSaveProject}
       />
+
+      {/* Non-intrusive new version alert banner */}
+      {showUpdateBanner && updateInfo && (
+        <div className="bg-[#0C2538] border-b border-[#38BDF8]/40 px-4 py-1.5 flex items-center justify-between gap-3 text-xs shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-[#E0F2FE]">
+            <ArrowUpCircle className="w-4 h-4 text-[#38BDF8] shrink-0" />
+            <span className="truncate">
+              Đã có phiên bản mới{' '}
+              <strong className="text-[#7DD3FC]">v{updateInfo.latestVersion}</strong> (bạn đang dùng
+              v{updateInfo.currentVersion})
+              {updateInfo.mandatory ? ' — Khuyên cập nhật ngay' : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsUpdateOpen(true)}
+              className="px-2.5 py-1 rounded bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#0B1220] text-[11px] font-semibold transition-colors"
+            >
+              Xem & Cập nhật
+            </button>
+            {!updateInfo.mandatory && (
+              <button
+                type="button"
+                onClick={() => dismissUpdate(updateInfo.latestVersion)}
+                title="Bỏ qua thông báo phiên bản này"
+                className="p-1 rounded text-[#7DD3FC]/80 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 flex min-h-0 overflow-hidden">
         <LeftSidebar />
         <SpreadCanvas />
       </main>
       <Filmstrip />
       <PreviewModal isOpen={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} />
-      <ExportModal isOpen={isExportOpen} onClose={() => setIsExportOpen(false)} />
+      <ExportModal
+        isOpen={isExportOpen}
+        onClose={() => setIsExportOpen(false)}
+        onOpenLicense={() => {
+          setIsExportOpen(false);
+          setIsLicenseOpen(true);
+        }}
+      />
+      <LicenseModal isOpen={isLicenseOpen} onClose={() => setIsLicenseOpen(false)} />
+      <UpdateModal isOpen={isUpdateOpen} onClose={() => setIsUpdateOpen(false)} />
     </div>
   );
 };

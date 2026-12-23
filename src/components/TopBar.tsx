@@ -1,25 +1,34 @@
 import React, { useRef } from 'react';
 import {
+  ArrowUpCircle,
   BookOpen,
   Download,
   Eye,
   FolderOpen,
+  KeyRound,
   Redo2,
   Save,
+  ShieldCheck,
   Sparkles,
   Undo2,
 } from 'lucide-react';
 import { useAlbumStore } from '@/store/useAlbumStore';
+import { useLicenseStore } from '@/store/useLicenseStore';
+import { CURRENT_APP_VERSION, useUpdateStore } from '@/store/useUpdateStore';
 
 interface TopBarProps {
   onOpenPreview: () => void;
   onOpenExport: () => void;
+  onOpenLicense: () => void;
+  onOpenUpdate: () => void;
   onSaveProject: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   onOpenPreview,
   onOpenExport,
+  onOpenLicense,
+  onOpenUpdate,
   onSaveProject,
 }) => {
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -31,6 +40,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const historyLen = useAlbumStore((s) => s.history.length);
   const futureLen = useAlbumStore((s) => s.future.length);
   const statusMessage = useAlbumStore((s) => s.statusMessage);
+  const license = useLicenseStore((s) => s.license);
+  const updateInfo = useUpdateStore((s) => s.updateInfo);
 
   const setPreset = useAlbumStore((s) => s.setPreset);
   const autoFillUnused = useAlbumStore((s) => s.autoFillUnused);
@@ -197,6 +208,53 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Download className="w-3.5 h-3.5" />
           Export
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenLicense}
+          title={
+            license.valid
+              ? `Bản quyền ${license.plan} (${license.holder}) — ${license.isLifetime ? 'Vĩnh viễn' : `đến ${license.expiresAt}`}`
+              : 'Chế độ Dùng thử — Nhập Key kích hoạt để mở khóa Xuất file'
+          }
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+            license.valid
+              ? 'bg-[#22C55E]/15 border-[#22C55E]/45 text-[#86EFAC] hover:bg-[#22C55E]/25'
+              : 'bg-[#D4A853]/15 border-[#D4A853]/45 text-[#F3D792] hover:bg-[#D4A853]/25'
+          }`}
+        >
+          {license.valid ? (
+            <>
+              <ShieldCheck className="w-3.5 h-3.5 text-[#22C55E]" />
+              {license.plan}
+            </>
+          ) : (
+            <>
+              <KeyRound className="w-3.5 h-3.5 text-[#D4A853]" />
+              Kích hoạt
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenUpdate}
+          title={
+            updateInfo?.hasUpdate
+              ? `Có bản cập nhật mới v${updateInfo.latestVersion} (hiện tại v${CURRENT_APP_VERSION})`
+              : `Kiểm tra cập nhật (hiện tại v${CURRENT_APP_VERSION})`
+          }
+          className={`relative p-1.5 rounded-md border transition-colors ${
+            updateInfo?.hasUpdate
+              ? 'bg-[#38BDF8]/15 border-[#38BDF8]/50 text-[#7DD3FC] hover:bg-[#38BDF8]/25'
+              : 'bg-[#121214] border-[#2E2E35] text-[#8B8B95] hover:text-[#F2F2F5] hover:border-[#45454F]'
+          }`}
+        >
+          <ArrowUpCircle className="w-3.5 h-3.5" />
+          {updateInfo?.hasUpdate && (
+            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#38BDF8] animate-pulse" />
+          )}
         </button>
       </div>
     </header>
