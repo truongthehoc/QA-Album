@@ -1,4 +1,4 @@
-import type { PhotoAsset } from '@/types/album';
+import type { AlbumPreset, LayoutTemplate, PhotoAsset } from '@/types/album';
 
 export interface ImportResult {
   assets: PhotoAsset[];
@@ -13,6 +13,8 @@ export interface ExportSlotPayload {
   y: number;
   w: number;
   h: number;
+  isBleed?: boolean;
+  zIndex?: number;
   originalPath: string | null;
   crop: { scale: number; offsetX: number; offsetY: number };
 }
@@ -48,7 +50,15 @@ export interface ExportRequestPayload {
   spreadWidthCm: number;
   spreadHeightCm: number;
   dpi: number;
+  includeBleed?: boolean;
+  bleedMm?: number;
   spreads: ExportSpreadPayload[];
+}
+
+export interface ExportProgress {
+  current: number;
+  total: number;
+  spreadIndex: number;
 }
 
 export interface ExportResult {
@@ -64,8 +74,12 @@ export interface AlbumFlowAPI {
   selectOutputDir: () => Promise<string | null>;
   scanPaths: (paths: string[]) => Promise<ImportResult>;
   exportAlbum: (payload: ExportRequestPayload) => Promise<ExportResult>;
-  getPresets: () => Promise<unknown[]>;
-  getTemplates: () => Promise<unknown[]>;
+  onExportProgress: (callback: (progress: ExportProgress) => void) => () => void;
+  openPath: (targetPath: string) => Promise<string>;
+  saveProject: (defaultName: string, content: string) => Promise<string | null>;
+  openProject: () => Promise<{ filePath: string; content: string } | null>;
+  getPresets: () => Promise<AlbumPreset[]>;
+  getTemplates: () => Promise<LayoutTemplate[]>;
 }
 
 declare global {

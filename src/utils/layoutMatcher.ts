@@ -1,4 +1,6 @@
 import type {
+  AlbumPreset,
+  CropState,
   LayoutTemplate,
   Orientation,
   PhotoAsset,
@@ -23,15 +25,19 @@ export interface MatchedLayoutResult {
   orderedAssetIds: string[];
 }
 
+export function sortSlotsByZIndex<T extends { zIndex?: number }>(slots: T[]): T[] {
+  return [...slots].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+}
+
 /**
  * Resolve effective slots from template or overrideSlots, applying mirrorX/mirrorY,
- * paddingPercent, and gapPercent in normalized 0..100 coordinates.
+ * paddingPercent, and gapPercent in normalized 0..100 coordinates, sorted by zIndex.
  */
 export function resolveSpreadSlots(
   spread: SpreadState,
   template: LayoutTemplate | undefined
 ): EffectiveSlot[] {
-  const baseSlots = spread.overrideSlots ?? template?.slots ?? [];
+  const baseSlots = sortSlotsByZIndex(spread.overrideSlots ?? template?.slots ?? []);
   const pad = Math.max(0, Math.min(12, spread.paddingPercent));
   const gap = Math.max(0, Math.min(6, spread.gapPercent));
 
@@ -61,10 +67,14 @@ export function resolveSpreadSlots(
     // Apply internal gap (inset edges slightly except true bleed outer edges)
     if (gap > 0) {
       const half = gap / 2;
-      const touchesLeft = slot.isBleed && (spread.isMirroredX ? slot.x + slot.w >= 99.5 : slot.x <= 0.5);
-      const touchesRight = slot.isBleed && (spread.isMirroredX ? slot.x <= 0.5 : slot.x + slot.w >= 99.5);
-      const touchesTop = slot.isBleed && (spread.isMirroredY ? slot.y + slot.h >= 99.5 : slot.y <= 0.5);
-      const touchesBottom = slot.isBleed && (spread.isMirroredY ? slot.y <= 0.5 : slot.y + slot.h >= 99.5);
+      const touchesLeft =
+        slot.isBleed && (spread.isMirroredX ? slot.x + slot.w >= 99.5 : slot.x <= 0.5);
+      const touchesRight =
+        slot.isBleed && (spread.isMirroredX ? slot.x <= 0.5 : slot.x + slot.w >= 99.5);
+      const touchesTop =
+        slot.isBleed && (spread.isMirroredY ? slot.y + slot.h >= 99.5 : slot.y <= 0.5);
+      const touchesBottom =
+        slot.isBleed && (spread.isMirroredY ? slot.y <= 0.5 : slot.y + slot.h >= 99.5);
 
       const leftInset = touchesLeft ? 0 : half;
       const rightInset = touchesRight ? 0 : half;
@@ -85,6 +95,44 @@ export function resolveSpreadSlots(
       resolvedH: h,
     };
   });
+}
+
+/**
+ * Convert a visual canvas drop position (0..100%) back into un-mirrored base slot coordinates
+ * so that resolveSpreadSlots places the new slot right under the drop cursor even when mirrored.
+ */
+export function unmirrorPointForSpread(
+  pt: { x: number; y: number },
+  spread: Pick<SpreadState, 'isMirroredX' | 'isMirroredY'>
+): { x: number; y: number } {
+  return {
+    x: spread.isMirroredX ? 100 - pt.x : pt.x,
+    y: spread.isMirroredY ? 100 - pt.y : pt.y,
+  };
+}
+
+/**
+ * Compute effective print DPI for an asset placed in a resolved slot (accounting for cover-fit + crop zoom).
+ */
+export function computeEffectiveDpi(
+  asset: PhotoAsset,
+  slot: Pick<EffectiveSlot, 'resolvedW' | 'resolvedH'>,
+  preset: AlbumPreset,
+  crop?: CropState
+): number {
+  const slotWidthInch = ((slot.resolvedW / 100) * preset.spreadWidth) / 2.54;
+  const slotHeightInch = ((slot.resolvedH / 100) * preset.spreadHeight) / 2.54;
+  if (slotWidthInch <= 0 || slotHeightInch <= 0) return preset.dpi;
+
+  const imgRatio = asset.width / Math.max(1, asset.height);
+  const slotRatio = slotWidthInch / slotHeightInch;
+  const scale = Math.max(1, crop?.scale ?? 1);
+
+  // Under cover-fit, the limiting dimension is the one fitted exactly to the slot before crop zoom
+  const baseDpi =
+    imgRatio > slotRatio ? asset.height / slotHeightInch : asset.width / slotWidthInch;
+
+  return Math.round(baseDpi / scale);
 }
 
 export function resolveTextZones(
@@ -115,7 +163,10 @@ export function getSlotPhysicalRatio(slot: SlotDefinition, spreadAspect: number)
   return (wNorm / hNorm) * spreadAspect;
 }
 
-function orientationScore(assetOrientation: Orientation, slotOrientation: SlotDefinition['orientation']): number {
+function orientationScore(
+  assetOrientation: Orientation,
+  slotOrientation: SlotDefinition['orientation']
+): number {
   if (slotOrientation === 'any') return 18;
   if (assetOrientation === slotOrientation) return 30;
   if (assetOrientation === 'square' || slotOrientation === 'square') return 12;
@@ -175,12 +226,15 @@ export function assignAssetsToSlots(
 
 /**
  * Score and pick the best LayoutTemplate (with optional mirrorX variant) for a group of photos.
+ * When `preferMirrored` is true, asymmetric templates with `allowMirror: true` prefer the mirrored
+ * variant to alternate left/right visual rhythm across consecutive spreads.
  */
 export function matchBestTemplate(
   assets: PhotoAsset[],
   templates: LayoutTemplate[],
   spreadAspect: number,
-  excludeTemplateId?: string
+  excludeTemplateId?: string,
+  preferMirrored = false
 ): MatchedLayoutResult | null {
   if (templates.length === 0) return null;
   const count = assets.length;
@@ -202,10 +256,12 @@ export function matchBestTemplate(
         template.slots,
         spreadAspect
       );
-      const countBonus = template.photoCount === count ? 50 : -Math.abs(template.photoCount - count) * 30;
-      const mirrorTieBreak = isMirroredX ? -0.5 : 0;
+      const countBonus =
+        template.photoCount === count ? 50 : -Math.abs(template.photoCount - count) * 30;
+      const mirrorRhythmBonus =
+        template.allowMirror && isMirroredX === preferMirrored ? 1.5 : 0;
       const excludePenalty = template.id === excludeTemplateId && pool.length > 1 ? -40 : 0;
-      const finalScore = score + countBonus + mirrorTieBreak + excludePenalty;
+      const finalScore = score + countBonus + mirrorRhythmBonus + excludePenalty;
 
       if (!best || finalScore > best.score) {
         best = {

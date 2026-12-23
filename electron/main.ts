@@ -1,10 +1,23 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { scanAndCacheImages } from './services/imageScanner';
 import { exportAlbum, type ExportRequest } from './services/exportEngine';
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL);
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'albumflow-thumb',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 function getAssetsDir(): string {
   if (app.isPackaged) {
@@ -29,7 +42,7 @@ function createMainWindow(): BrowserWindow {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      webSecurity: false, // Allows loading cached file:// .webp thumbnails in Electron renderer
+      webSecurity: true,
     },
   });
 
@@ -40,6 +53,16 @@ function createMainWindow(): BrowserWindow {
   }
 
   return win;
+}
+
+function registerThumbProtocol(): void {
+  const cacheDir = getThumbCacheDir();
+  protocol.handle('albumflow-thumb', (request) => {
+    const url = new URL(request.url);
+    const safeName = path.basename(decodeURIComponent(url.pathname));
+    const resolved = path.join(cacheDir, safeName);
+    return net.fetch(pathToFileURL(resolved).href);
+  });
 }
 
 function registerIpcHandlers(): void {
@@ -78,11 +101,55 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('images:scanPaths', async (_event, paths: string[]) => {
     const cacheDir = getThumbCacheDir();
-    return scanAndCacheImages(paths, cacheDir);
+    const result = await scanAndCacheImages(paths, cacheDir);
+    // Serve cached thumbnails via secure custom protocol instead of disabling webSecurity
+    return {
+      ...result,
+      assets: result.assets.map((asset) => ({
+        ...asset,
+        thumbPath: `albumflow-thumb://cache/${encodeURIComponent(`${asset.id}.webp`)}`,
+      })),
+    };
   });
 
-  ipcMain.handle('export:run', async (_event, payload: ExportRequest) => {
-    return exportAlbum(payload);
+  ipcMain.handle('export:run', async (event, payload: ExportRequest) => {
+    return exportAlbum(payload, (progress) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('export:progress', progress);
+      }
+    });
+  });
+
+  ipcMain.handle('shell:openPath', async (_event, targetPath: string) => {
+    if (!targetPath) return '';
+    return shell.openPath(targetPath);
+  });
+
+  ipcMain.handle(
+    'project:save',
+    async (_event, payload: { defaultName: string; content: string }) => {
+      const safeName = payload.defaultName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'album';
+      const res = await dialog.showSaveDialog({
+        title: 'Lưu dự án AlbumFlow',
+        defaultPath: `${safeName}.aflow`,
+        filters: [{ name: 'AlbumFlow Project', extensions: ['aflow', 'json'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      await fs.writeFile(res.filePath, payload.content, 'utf-8');
+      return res.filePath;
+    }
+  );
+
+  ipcMain.handle('project:open', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Mở dự án AlbumFlow',
+      properties: ['openFile'],
+      filters: [{ name: 'AlbumFlow Project', extensions: ['aflow', 'json'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    const content = await fs.readFile(filePath, 'utf-8');
+    return { filePath, content };
   });
 
   ipcMain.handle('assets:getPresets', async () => {
@@ -99,6 +166,7 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(() => {
+  registerThumbProtocol();
   registerIpcHandlers();
   createMainWindow();
 

@@ -1,8 +1,23 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Download, FileImage, FileText, Layers, Loader2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  FileImage,
+  FileText,
+  FolderOpen,
+  Layers,
+  Loader2,
+  X,
+} from 'lucide-react';
 import { useAlbumStore } from '@/store/useAlbumStore';
 import { resolveSpreadSlots } from '@/utils/layoutMatcher';
-import type { ExportFormat, ExportRequestPayload, ExportResult } from '@/types/electron';
+import type {
+  ExportFormat,
+  ExportProgress,
+  ExportRequestPayload,
+  ExportResult,
+} from '@/types/electron';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -23,22 +38,43 @@ const FORMAT_OPTIONS: Array<{
 
 export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => {
   const [format, setFormat] = useState<ExportFormat>('jpg');
+  const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [includeBleed, setIncludeBleed] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [result, setResult] = useState<ExportResult | null>(null);
+  const [lastOutputDir, setLastOutputDir] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const project = useAlbumStore((s) => s.project);
   const templates = useAlbumStore((s) => s.templates);
+  const setProjectName = useAlbumStore((s) => s.setProjectName);
   const setStatusMessage = useAlbumStore((s) => s.setStatusMessage);
+
+  useEffect(() => {
+    if (!isOpen || !window.albumflow?.onExportProgress) return;
+    return window.albumflow.onExportProgress((p) => {
+      setProgress(p);
+    });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const pxW = Math.round((project.preset.spreadWidth / 2.54) * project.preset.dpi);
-  const pxH = Math.round((project.preset.spreadHeight / 2.54) * project.preset.dpi);
+  const targetSpreads =
+    scope === 'current'
+      ? project.spreads.filter((s) => s.id === project.activeSpreadId)
+      : project.spreads;
+
+  const bleedCm = includeBleed ? project.preset.bleedMm / 10 : 0;
+  const totalWidthCm = project.preset.spreadWidth + bleedCm * 2;
+  const totalHeightCm = project.preset.spreadHeight + bleedCm * 2;
+  const pxW = Math.round((totalWidthCm / 2.54) * project.preset.dpi);
+  const pxH = Math.round((totalHeightCm / 2.54) * project.preset.dpi);
 
   const handleRunExport = async () => {
     setResult(null);
     setInfoMsg(null);
+    setProgress(null);
 
     if (!window.albumflow?.isElectron) {
       setInfoMsg(
@@ -49,6 +85,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
 
     const outputDir = await window.albumflow.selectOutputDir();
     if (!outputDir) return;
+    setLastOutputDir(outputDir);
 
     setIsExporting(true);
     try {
@@ -57,11 +94,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
       const payload: ExportRequestPayload = {
         format,
         outputDir,
-        projectName: project.name,
+        projectName: project.name.trim() || 'AlbumFlow_Project',
         spreadWidthCm: project.preset.spreadWidth,
         spreadHeightCm: project.preset.spreadHeight,
         dpi: project.preset.dpi,
-        spreads: project.spreads.map((sp) => {
+        includeBleed,
+        bleedMm: project.preset.bleedMm,
+        spreads: targetSpreads.map((sp) => {
           const tpl = templates.find((t) => t.id === sp.templateId);
           const resolvedSlots = resolveSpreadSlots(sp, tpl);
           return {
@@ -76,6 +115,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
                 y: slot.resolvedY,
                 w: slot.resolvedW,
                 h: slot.resolvedH,
+                isBleed: slot.isBleed,
+                zIndex: slot.zIndex,
                 originalPath: asset?.originalPath ?? null,
                 crop: assign?.crop ?? { scale: 1, offsetX: 0, offsetY: 0 },
               };
@@ -126,7 +167,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
           <div>
             <h2 className="text-sm font-semibold text-[#F2F2F5]">Xuất Album In Ấn (300 DPI)</h2>
             <p className="text-[11px] text-[#8B8B95]">
-              {project.spreads.length} trang đôi • {project.preset.spreadWidth}×{project.preset.spreadHeight}{' '}
+              {targetSpreads.length} trang đôi • {totalWidthCm.toFixed(1)}×{totalHeightCm.toFixed(1)}{' '}
               cm ({pxW}×{pxH} px)
             </p>
           </div>
@@ -141,6 +182,48 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
 
         {/* Body */}
         <div className="p-5 space-y-4">
+          {/* Project name & export scope */}
+          <div className="grid grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-[11px] text-[#8B8B95]">Tên dự án / tiền tố file</span>
+              <input
+                type="text"
+                value={project.name}
+                onChange={(e) => setProjectName(e.target.value)}
+                placeholder="Album_Cuoi_2026"
+                className="w-full bg-[#121214] border border-[#2E2E35] rounded-md px-2.5 py-1.5 text-xs text-[#F2F2F5] focus:outline-none focus:border-[#D4A853]"
+              />
+            </label>
+            <div className="space-y-1">
+              <span className="text-[11px] text-[#8B8B95]">Phạm vi xuất</span>
+              <div className="grid grid-cols-2 gap-1 bg-[#121214] border border-[#2E2E35] rounded-md p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setScope('all')}
+                  className={`py-1 rounded text-[11px] font-medium transition-colors ${
+                    scope === 'all'
+                      ? 'bg-[#D4A853] text-[#121214]'
+                      : 'text-[#8B8B95] hover:text-[#F2F2F5]'
+                  }`}
+                >
+                  Tất cả ({project.spreads.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScope('current')}
+                  className={`py-1 rounded text-[11px] font-medium transition-colors ${
+                    scope === 'current'
+                      ? 'bg-[#D4A853] text-[#121214]'
+                      : 'text-[#8B8B95] hover:text-[#F2F2F5]'
+                  }`}
+                >
+                  Trang hiện tại
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Format cards */}
           <div className="grid grid-cols-2 gap-2.5">
             {FORMAT_OPTIONS.map((opt) => {
               const Icon = opt.icon;
@@ -170,6 +253,44 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
             })}
           </div>
 
+          {/* Bleed option */}
+          <label className="flex items-center justify-between bg-[#121214] border border-[#2E2E35] rounded-md px-3 py-2 cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-[#E5E5EB]">
+                Bao gồm vùng bù xén (Bleed +{project.preset.bleedMm}mm mỗi cạnh)
+              </div>
+              <div className="text-[10px] text-[#8B8B95]">
+                Mở rộng kích thước in và tự kéo dài các khung ảnh tràn viền ra mép cắt
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={includeBleed}
+              onChange={(e) => setIncludeBleed(e.target.checked)}
+              className="accent-[#D4A853] w-4 h-4 cursor-pointer"
+            />
+          </label>
+
+          {/* Progress bar */}
+          {isExporting && progress && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] text-[#C8C8D2]">
+                <span>Đang render Spread #{progress.spreadIndex + 1}...</span>
+                <span>
+                  {progress.current}/{progress.total}
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-[#121214] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#D4A853] transition-all"
+                  style={{
+                    width: `${Math.round((progress.current / Math.max(1, progress.total)) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {infoMsg && (
             <div className="p-3 rounded-md bg-[#D4A853]/10 border border-[#D4A853]/40 text-xs text-[#F3D792]">
               {infoMsg}
@@ -178,23 +299,48 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
 
           {result && (
             <div
-              className={`p-3 rounded-md border text-xs space-y-1 ${
+              className={`p-3 rounded-md border text-xs space-y-1.5 ${
                 result.success
                   ? 'bg-[#22C55E]/10 border-[#22C55E]/40 text-[#86EFAC]'
                   : 'bg-[#EF4444]/10 border-[#EF4444]/40 text-[#FCA5A5]'
               }`}
             >
-              <div className="flex items-center gap-1.5 font-semibold">
-                <CheckCircle2 className="w-4 h-4" />
-                {result.success
-                  ? `Đã xuất thành công ${result.outputFiles.length} file!`
-                  : `Xuất hoàn tất (${result.outputFiles.length} thành công, ${result.errors.length} lỗi)`}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {result.success ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  {result.success
+                    ? `Đã xuất thành công ${result.outputFiles.length} file!`
+                    : `Xuất hoàn tất (${result.outputFiles.length} thành công, ${result.errors.length} lỗi)`}
+                </div>
+                {lastOutputDir && window.albumflow?.openPath && (
+                  <button
+                    type="button"
+                    onClick={() => window.albumflow?.openPath(lastOutputDir)}
+                    className="flex items-center gap-1 px-2 py-0.5 rounded bg-black/25 hover:bg-black/40 text-[10px] font-medium text-white shrink-0"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    Mở thư mục
+                  </button>
+                )}
               </div>
               {result.outputFiles.slice(0, 3).map((file) => (
                 <div key={file} className="text-[10px] opacity-85 truncate">
                   • {file}
                 </div>
               ))}
+              {result.errors.length > 0 && (
+                <div className="pt-1 border-t border-white/10 space-y-0.5">
+                  {result.errors.slice(0, 4).map((e, i) => (
+                    <div key={i} className="text-[10px] text-[#FCA5A5] truncate">
+                      Lỗi Spread #{e.spreadIndex + 1}: {e.error}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

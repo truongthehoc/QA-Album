@@ -10,6 +10,7 @@
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "npm run build:electron && node tests/run-tests.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

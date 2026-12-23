@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 
 export interface ScannedPhotoAsset {
@@ -22,6 +23,7 @@ export interface ScanResult {
 
 const SUPPORTED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff']);
 const THUMB_MAX_EDGE = 1000;
+const SCAN_CONCURRENCY = 4;
 
 function getOrientation(ratio: number): 'landscape' | 'portrait' | 'square' {
   if (ratio > 1.12) return 'landscape';
@@ -69,6 +71,59 @@ async function collectImagePaths(inputPaths: string[]): Promise<string[]> {
   return results;
 }
 
+async function processSingleImage(
+  originalPath: string,
+  cacheDir: string
+): Promise<ScannedPhotoAsset> {
+  const stat = await fs.stat(originalPath);
+  const id = hashFileSignature(originalPath, stat.mtimeMs, stat.size);
+  const thumbFile = path.join(cacheDir, `${id}.webp`);
+
+  // Read metadata with EXIF orientation taken into account
+  const meta = await sharp(originalPath).rotate().metadata();
+  const rawW = meta.width ?? 1000;
+  const rawH = meta.height ?? 1000;
+  // After .rotate(), dimensions for EXIF orientations 5-8 are swapped
+  const needsSwap = meta.orientation !== undefined && meta.orientation >= 5 && meta.orientation <= 8;
+  const width = needsSwap ? rawH : rawW;
+  const height = needsSwap ? rawW : rawH;
+  const ratio = width / Math.max(1, height);
+
+  // Generate cached .webp thumbnail if not already present
+  let exists = false;
+  try {
+    await fs.access(thumbFile);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+
+  if (!exists) {
+    await sharp(originalPath)
+      .rotate()
+      .resize({
+        width: THUMB_MAX_EDGE,
+        height: THUMB_MAX_EDGE,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 82 })
+      .toFile(thumbFile);
+  }
+
+  return {
+    id,
+    fileName: path.basename(originalPath),
+    originalPath,
+    thumbPath: pathToFileURL(thumbFile).href,
+    width,
+    height,
+    ratio,
+    orientation: getOrientation(ratio),
+    usedCount: 0,
+  };
+}
+
 /**
  * Recursively scans folders/files for supported images, computes md5(path + mtimeMs + size),
  * applies EXIF auto-rotation, and caches .webp thumbnails with max edge 1000px.
@@ -79,65 +134,29 @@ export async function scanAndCacheImages(
 ): Promise<ScanResult> {
   await fs.mkdir(cacheDir, { recursive: true });
   const filePaths = await collectImagePaths(inputPaths);
-  const assets: ScannedPhotoAsset[] = [];
+  const orderedAssets: Array<ScannedPhotoAsset | null> = new Array(filePaths.length).fill(null);
   const errors: Array<{ filePath: string; error: string }> = [];
 
-  for (const originalPath of filePaths) {
-    try {
-      const stat = await fs.stat(originalPath);
-      const id = hashFileSignature(originalPath, stat.mtimeMs, stat.size);
-      const thumbFile = path.join(cacheDir, `${id}.webp`);
+  let cursor = 0;
+  const workerCount = Math.min(SCAN_CONCURRENCY, Math.max(1, filePaths.length));
 
-      // Read metadata with EXIF orientation taken into account
-      const meta = await sharp(originalPath).rotate().metadata();
-      const rawW = meta.width ?? 1000;
-      const rawH = meta.height ?? 1000;
-      // After .rotate(), dimensions for EXIF orientations 5-8 are swapped
-      const needsSwap = meta.orientation !== undefined && meta.orientation >= 5 && meta.orientation <= 8;
-      const width = needsSwap ? rawH : rawW;
-      const height = needsSwap ? rawW : rawH;
-      const ratio = width / Math.max(1, height);
-
-      // Generate cached .webp thumbnail if not already present
-      let exists = false;
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < filePaths.length) {
+      const idx = cursor++;
+      const originalPath = filePaths[idx];
       try {
-        await fs.access(thumbFile);
-        exists = true;
-      } catch {
-        exists = false;
+        orderedAssets[idx] = await processSingleImage(originalPath, cacheDir);
+      } catch (err) {
+        errors.push({
+          filePath: originalPath,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
-
-      if (!exists) {
-        await sharp(originalPath)
-          .rotate()
-          .resize({
-            width: THUMB_MAX_EDGE,
-            height: THUMB_MAX_EDGE,
-            fit: 'inside',
-            withoutEnlargement: true,
-          })
-          .webp({ quality: 82 })
-          .toFile(thumbFile);
-      }
-
-      assets.push({
-        id,
-        fileName: path.basename(originalPath),
-        originalPath,
-        thumbPath: `file://${thumbFile}`,
-        width,
-        height,
-        ratio,
-        orientation: getOrientation(ratio),
-        usedCount: 0,
-      });
-    } catch (err) {
-      errors.push({
-        filePath: originalPath,
-        error: err instanceof Error ? err.message : String(err),
-      });
     }
-  }
+  });
 
+  await Promise.all(workers);
+
+  const assets = orderedAssets.filter((a): a is ScannedPhotoAsset => a !== null);
   return { assets, errors };
 }

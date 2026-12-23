@@ -19,6 +19,7 @@ import {
   getShuffleTemplate,
   matchBestTemplate,
   partitionAssetsForAutoFill,
+  unmirrorPointForSpread,
 } from '@/utils/layoutMatcher';
 
 export type FilmstripFilter = 'all' | 'unused' | 'used';
@@ -26,17 +27,22 @@ export type FilmstripFilter = 'all' | 'unused' | 'used';
 export const ALBUM_PRESETS = presetsData as AlbumPreset[];
 export const LAYOUT_TEMPLATES = templatesData as LayoutTemplate[];
 
-const MAX_HISTORY = 40;
+const MAX_HISTORY = 50;
 
 interface HistorySnapshot {
+  preset: AlbumPreset;
   spreads: SpreadState[];
   activeSpreadId: string;
 }
 
-function createInitialSpread(index: number, templateId = 'tpl_2_asym_landscape'): SpreadState {
-  const tpl = LAYOUT_TEMPLATES.find((t) => t.id === templateId) ?? LAYOUT_TEMPLATES[0];
+function createInitialSpread(
+  index: number,
+  templates: LayoutTemplate[],
+  templateId = 'tpl_2_asym_landscape'
+): SpreadState {
+  const tpl = templates.find((t) => t.id === templateId) ?? templates[0];
   return {
-    id: `spread_${Date.now()}_${index}_${Math.floor(Math.random() * 1000)}`,
+    id: `spread_${Date.now()}_${index}_${Math.floor(Math.random() * 10000)}`,
     index,
     layoutMode: 'manual',
     templateId: tpl.id,
@@ -68,13 +74,10 @@ function recomputeUsedCounts(project: AlbumProject): void {
   }
 }
 
-function getTemplateById(id: string): LayoutTemplate | undefined {
-  return LAYOUT_TEMPLATES.find((t) => t.id === id);
-}
-
 function cloneSnapshot(project: AlbumProject): HistorySnapshot {
   return JSON.parse(
     JSON.stringify({
+      preset: project.preset,
       spreads: project.spreads,
       activeSpreadId: project.activeSpreadId,
     })
@@ -103,12 +106,18 @@ interface AlbumStoreState {
   setStatusMessage: (msg: string | null) => void;
 
   // Project & Assets
+  setProjectName: (name: string) => void;
   setPreset: (presetId: string) => void;
+  setPresetsAndTemplates: (presets?: AlbumPreset[], templates?: LayoutTemplate[]) => void;
   addAssets: (newAssets: PhotoAsset[]) => void;
   removeAsset: (assetId: string) => void;
+  exportProjectJson: () => string;
+  loadProjectJson: (rawJson: string) => boolean;
 
   // Spreads
   addSpread: (templateId?: string) => void;
+  duplicateSpread: (spreadId: string) => void;
+  reorderSpreads: (fromIndex: number, toIndex: number) => void;
   deleteSpread: (spreadId: string) => void;
   setActiveSpread: (spreadId: string) => void;
 
@@ -119,33 +128,46 @@ interface AlbumStoreState {
   toggleMirrorY: () => void;
   addSlot: (dropPos?: { x: number; y: number }, assetId?: string | null) => void;
   removeSlot: (slotId?: string) => void;
-  updateSlotGeometry: (slotId: string, patch: Partial<Pick<SlotDefinition, 'x' | 'y' | 'w' | 'h'>>) => void;
+  updateSlotGeometry: (
+    slotId: string,
+    patch: Partial<Pick<SlotDefinition, 'x' | 'y' | 'w' | 'h'>>,
+    recordHistory?: boolean
+  ) => void;
 
   // Assignments & Crop
   assignAssetToSlot: (slotId: string, assetId: string | null) => void;
   swapSlotAssets: (slotIdA: string, slotIdB: string) => void;
-  updateSlotCrop: (slotId: string, cropPatch: Partial<CropState>) => void;
+  updateSlotCrop: (
+    slotId: string,
+    cropPatch: Partial<CropState>,
+    recordHistory?: boolean
+  ) => void;
   resetSlotCrop: (slotId: string) => void;
 
   // Style
-  setGapPercent: (gap: number) => void;
-  setPaddingPercent: (padding: number) => void;
-  setBackgroundColor: (color: string) => void;
+  setGapPercent: (gap: number, recordHistory?: boolean) => void;
+  setPaddingPercent: (padding: number, recordHistory?: boolean) => void;
+  setBackgroundColor: (color: string, recordHistory?: boolean) => void;
 
   // Auto-Fill
   autoFillUnused: () => number;
 
-  // Typo foundation (for non-destructive verification & Step 3)
+  // Typo layers
   addTypoLayer: (layer: TypoLayer) => void;
-  updateTypoLayer: (id: string, patch: Partial<TypoLayer>) => void;
+  updateTypoLayer: (
+    id: string,
+    patch: Partial<TypoLayer>,
+    recordHistory?: boolean
+  ) => void;
   removeTypoLayer: (id: string) => void;
 
   // Undo / Redo
+  commitHistory: () => void;
   undo: () => void;
   redo: () => void;
 }
 
-const initialSpread = createInitialSpread(0, 'tpl_2_asym_landscape');
+const initialSpread = createInitialSpread(0, LAYOUT_TEMPLATES, 'tpl_2_asym_landscape');
 
 export const useAlbumStore = create<AlbumStoreState>()(
   immer((set, get) => {
@@ -160,6 +182,10 @@ export const useAlbumStore = create<AlbumStoreState>()(
 
     const getActiveSpreadMut = (state: AlbumStoreState): SpreadState | undefined => {
       return state.project.spreads.find((s) => s.id === state.project.activeSpreadId);
+    };
+
+    const getTemplateMut = (state: AlbumStoreState, id: string): LayoutTemplate | undefined => {
+      return state.templates.find((t) => t.id === id);
     };
 
     return {
@@ -199,10 +225,18 @@ export const useAlbumStore = create<AlbumStoreState>()(
 
       setCroppingSlotId: (slotId) =>
         set((state) => {
-          state.croppingSlotId = slotId;
           if (slotId) {
+            const spread = getActiveSpreadMut(state);
+            const assignment = spread?.assignments.find((a) => a.slotId === slotId);
+            // Prevent entering crop mode on an empty slot
+            if (!assignment?.assetId) {
+              return;
+            }
+            state.croppingSlotId = slotId;
             state.selectedSlotId = slotId;
             state.selectedTypoId = null;
+          } else {
+            state.croppingSlotId = null;
           }
         }),
 
@@ -221,12 +255,30 @@ export const useAlbumStore = create<AlbumStoreState>()(
           state.statusMessage = msg;
         }),
 
+      setProjectName: (name) =>
+        set((state) => {
+          state.project.name = name;
+        }),
+
       setPreset: (presetId) =>
         set((state) => {
           const found = state.presets.find((p) => p.id === presetId);
-          if (found) {
+          if (found && found.id !== state.project.preset.id) {
+            pushHistory(state);
             state.project.preset = found;
             state.statusMessage = `Đã đổi khổ album: ${found.name}`;
+          }
+        }),
+
+      setPresetsAndTemplates: (presets, templates) =>
+        set((state) => {
+          if (presets && presets.length > 0) {
+            state.presets = presets;
+            const match = presets.find((p) => p.id === state.project.preset.id);
+            if (match) state.project.preset = match;
+          }
+          if (templates && templates.length > 0) {
+            state.templates = templates;
           }
         }),
 
@@ -254,7 +306,16 @@ export const useAlbumStore = create<AlbumStoreState>()(
 
       removeAsset: (assetId) =>
         set((state) => {
+          const target = state.project.assets.find((a) => a.id === assetId);
+          if (!target) return;
           pushHistory(state);
+          if (target.thumbPath.startsWith('blob:') && typeof URL !== 'undefined') {
+            try {
+              URL.revokeObjectURL(target.thumbPath);
+            } catch {
+              // Ignore revoke errors
+            }
+          }
           state.project.assets = state.project.assets.filter((a) => a.id !== assetId);
           for (const spread of state.project.spreads) {
             for (const assignment of spread.assignments) {
@@ -265,18 +326,121 @@ export const useAlbumStore = create<AlbumStoreState>()(
             }
           }
           recomputeUsedCounts(state.project);
+          state.statusMessage = `Đã xóa ảnh ${target.fileName}`;
         }),
+
+      exportProjectJson: () => {
+        const { project } = get();
+        return JSON.stringify(
+          {
+            schemaVersion: 1,
+            savedAt: new Date().toISOString(),
+            project,
+          },
+          null,
+          2
+        );
+      },
+
+      loadProjectJson: (rawJson) => {
+        try {
+          const parsed = JSON.parse(rawJson) as { project?: AlbumProject } | AlbumProject;
+          const loaded = 'project' in parsed && parsed.project ? parsed.project : (parsed as AlbumProject);
+          if (
+            !loaded ||
+            !loaded.preset ||
+            !Array.isArray(loaded.spreads) ||
+            loaded.spreads.length === 0 ||
+            !Array.isArray(loaded.assets)
+          ) {
+            return false;
+          }
+
+          set((state) => {
+            state.project = {
+              ...loaded,
+              activeSpreadId:
+                loaded.spreads.some((s) => s.id === loaded.activeSpreadId)
+                  ? loaded.activeSpreadId
+                  : loaded.spreads[0].id,
+            };
+            state.project.spreads.forEach((s, i) => {
+              s.index = i;
+            });
+            recomputeUsedCounts(state.project);
+            state.history = [];
+            state.future = [];
+            state.selectedSlotId = null;
+            state.selectedTypoId = null;
+            state.croppingSlotId = null;
+            state.statusMessage = `Đã mở dự án "${state.project.name}" (${state.project.spreads.length} trang đôi)`;
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      },
 
       addSpread: (templateId) =>
         set((state) => {
           pushHistory(state);
           const nextIndex = state.project.spreads.length;
-          const spread = createInitialSpread(nextIndex, templateId ?? 'tpl_2_asym_landscape');
+          const spread = createInitialSpread(
+            nextIndex,
+            state.templates,
+            templateId ?? 'tpl_2_asym_landscape'
+          );
           state.project.spreads.push(spread);
           state.project.activeSpreadId = spread.id;
           state.selectedSlotId = null;
+          state.selectedTypoId = null;
           state.croppingSlotId = null;
           recomputeUsedCounts(state.project);
+        }),
+
+      duplicateSpread: (spreadId) =>
+        set((state) => {
+          const idx = state.project.spreads.findIndex((s) => s.id === spreadId);
+          if (idx === -1) return;
+          pushHistory(state);
+          const source = state.project.spreads[idx];
+          const copy = JSON.parse(JSON.stringify(source)) as SpreadState;
+          copy.id = `spread_${Date.now()}_dup_${Math.floor(Math.random() * 10000)}`;
+          copy.typoLayers = copy.typoLayers.map((t, i) => ({
+            ...t,
+            id: `typo_${Date.now()}_${i}_${Math.floor(Math.random() * 1000)}`,
+          }));
+          state.project.spreads.splice(idx + 1, 0, copy);
+          state.project.spreads.forEach((s, i) => {
+            s.index = i;
+          });
+          state.project.activeSpreadId = copy.id;
+          state.selectedSlotId = null;
+          state.selectedTypoId = null;
+          state.croppingSlotId = null;
+          recomputeUsedCounts(state.project);
+          state.statusMessage = `Đã nhân bản Spread #${idx + 1}`;
+        }),
+
+      reorderSpreads: (fromIndex, toIndex) =>
+        set((state) => {
+          const len = state.project.spreads.length;
+          if (
+            fromIndex === toIndex ||
+            fromIndex < 0 ||
+            toIndex < 0 ||
+            fromIndex >= len ||
+            toIndex >= len
+          ) {
+            return;
+          }
+          pushHistory(state);
+          const [moved] = state.project.spreads.splice(fromIndex, 1);
+          state.project.spreads.splice(toIndex, 0, moved);
+          state.project.spreads.forEach((s, i) => {
+            s.index = i;
+          });
+          state.statusMessage = `Đã chuyển Spread #${fromIndex + 1} sang vị trí #${toIndex + 1}`;
         }),
 
       deleteSpread: (spreadId) =>
@@ -290,10 +454,12 @@ export const useAlbumStore = create<AlbumStoreState>()(
             s.index = i;
           });
           if (state.project.activeSpreadId === spreadId) {
-            const fallback = state.project.spreads[Math.min(idx, state.project.spreads.length - 1)];
+            const fallback =
+              state.project.spreads[Math.min(idx, state.project.spreads.length - 1)];
             state.project.activeSpreadId = fallback.id;
           }
           state.selectedSlotId = null;
+          state.selectedTypoId = null;
           state.croppingSlotId = null;
           recomputeUsedCounts(state.project);
         }),
@@ -303,6 +469,7 @@ export const useAlbumStore = create<AlbumStoreState>()(
           if (state.project.spreads.some((s) => s.id === spreadId)) {
             state.project.activeSpreadId = spreadId;
             state.selectedSlotId = null;
+            state.selectedTypoId = null;
             state.croppingSlotId = null;
           }
         }),
@@ -310,31 +477,52 @@ export const useAlbumStore = create<AlbumStoreState>()(
       applyTemplate: (templateId) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
-          const template = getTemplateById(templateId);
+          const template = getTemplateMut(state, templateId);
           if (!spread || !template) return;
 
           pushHistory(state);
 
-          // Preserve existing ordered photo assignments and their crop settings
-          const existingAssigned = spread.assignments.filter((a) => a.assetId !== null);
-          const existingById = new Map<string, SlotAssignment>();
-          for (const a of spread.assignments) {
-            existingById.set(a.slotId, a);
+          // Two-pass assignment: preserve matching slotIds first without duplicating assets,
+          // then place any remaining assigned photos into free slots in order.
+          const assignedList = spread.assignments.filter((a) => a.assetId !== null);
+          const consumed = new Set<number>();
+
+          const newAssignments: SlotAssignment[] = template.slots.map((slot) => ({
+            slotId: slot.id,
+            assetId: null,
+            crop: createDefaultCrop(),
+          }));
+
+          for (let i = 0; i < template.slots.length; i++) {
+            const matchIdx = assignedList.findIndex(
+              (a, idx) => !consumed.has(idx) && a.slotId === template.slots[i].id
+            );
+            if (matchIdx !== -1) {
+              consumed.add(matchIdx);
+              newAssignments[i] = {
+                slotId: template.slots[i].id,
+                assetId: assignedList[matchIdx].assetId,
+                crop: { ...assignedList[matchIdx].crop },
+              };
+            }
           }
 
-          const newAssignments: SlotAssignment[] = template.slots.map((slot, i) => {
-            const byId = existingById.get(slot.id);
-            const fallback = existingAssigned[i];
-            if (byId && byId.assetId !== null) {
-              return { slotId: slot.id, assetId: byId.assetId, crop: { ...byId.crop } };
+          let cursor = 0;
+          for (let i = 0; i < newAssignments.length; i++) {
+            if (newAssignments[i].assetId !== null) continue;
+            while (cursor < assignedList.length && consumed.has(cursor)) {
+              cursor++;
             }
-            if (fallback) {
-              return { slotId: slot.id, assetId: fallback.assetId, crop: { ...fallback.crop } };
+            if (cursor < assignedList.length) {
+              consumed.add(cursor);
+              newAssignments[i] = {
+                slotId: newAssignments[i].slotId,
+                assetId: assignedList[cursor].assetId,
+                crop: { ...assignedList[cursor].crop },
+              };
             }
-            return { slotId: slot.id, assetId: null, crop: createDefaultCrop() };
-          });
+          }
 
-          // If new template has fewer slots, keep remaining assignments? Map to slots cleanly.
           // Preserve typoLayers and style untouched!
           spread.templateId = template.id;
           spread.overrideSlots = undefined;
@@ -349,7 +537,7 @@ export const useAlbumStore = create<AlbumStoreState>()(
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
-          const currentTemplate = getTemplateById(spread.templateId);
+          const currentTemplate = getTemplateMut(state, spread.templateId);
           const currentSlots = spread.overrideSlots ?? currentTemplate?.slots ?? [];
           const assignedAssets = spread.assignments.filter((a) => a.assetId !== null);
           const targetCount = Math.max(1, currentSlots.length || assignedAssets.length);
@@ -359,7 +547,6 @@ export const useAlbumStore = create<AlbumStoreState>()(
 
           pushHistory(state);
 
-          // Keep the exact list of assetId + crop on this spread
           const pool = [...assignedAssets];
           const newAssignments: SlotAssignment[] = nextTemplate.slots.map((slot, idx) => {
             const saved = pool[idx];
@@ -375,7 +562,7 @@ export const useAlbumStore = create<AlbumStoreState>()(
           spread.assignments = newAssignments;
           state.croppingSlotId = null;
           recomputeUsedCounts(state.project);
-          state.statusMessage = `Shuffle -> ${nextTemplate.name}`;
+          state.statusMessage = `Shuffle → ${nextTemplate.name}`;
         }),
 
       toggleMirrorX: () =>
@@ -400,17 +587,20 @@ export const useAlbumStore = create<AlbumStoreState>()(
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
-          const template = getTemplateById(spread.templateId);
+          const template = getTemplateMut(state, spread.templateId);
           const baseSlots = spread.overrideSlots
             ? [...spread.overrideSlots]
             : (template?.slots ?? []).map((s) => ({ ...s }));
 
           pushHistory(state);
 
-          const newSlot = createAddedSlot(baseSlots, dropPos);
+          // Un-mirror drop position if spread is mirrored so the slot lands right under the cursor
+          const normalizedDrop = dropPos
+            ? unmirrorPointForSpread(dropPos, spread)
+            : undefined;
+          const newSlot = createAddedSlot(baseSlots, normalizedDrop);
           baseSlots.push(newSlot);
 
-          // Write into overrideSlots without touching existing assignments, crops, or typoLayers
           spread.overrideSlots = baseSlots;
           spread.layoutMode = 'manual';
           spread.assignments.push({
@@ -427,7 +617,7 @@ export const useAlbumStore = create<AlbumStoreState>()(
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
-          const template = getTemplateById(spread.templateId);
+          const template = getTemplateMut(state, spread.templateId);
           const baseSlots = spread.overrideSlots
             ? [...spread.overrideSlots]
             : (template?.slots ?? []).map((s) => ({ ...s }));
@@ -448,7 +638,6 @@ export const useAlbumStore = create<AlbumStoreState>()(
 
           pushHistory(state);
 
-          // Remove only the target slot; keep every other slot's geometry, assetId, crop, and typoLayers!
           baseSlots.splice(idx, 1);
           spread.overrideSlots = baseSlots;
           spread.layoutMode = 'manual';
@@ -460,17 +649,21 @@ export const useAlbumStore = create<AlbumStoreState>()(
           state.statusMessage = `Đã bớt 1 khung ảnh (${baseSlots.length} slot) — giữ nguyên crop & typo`;
         }),
 
-      updateSlotGeometry: (slotId, patch) =>
+      updateSlotGeometry: (slotId, patch, recordHistory = true) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
-          const template = getTemplateById(spread.templateId);
+          const template = getTemplateMut(state, spread.templateId);
           const baseSlots = spread.overrideSlots
             ? spread.overrideSlots
             : (template?.slots ?? []).map((s) => ({ ...s }));
 
           const target = baseSlots.find((s) => s.id === slotId);
           if (!target) return;
+
+          if (recordHistory) {
+            pushHistory(state);
+          }
 
           if (!spread.overrideSlots) {
             spread.overrideSlots = baseSlots;
@@ -489,11 +682,12 @@ export const useAlbumStore = create<AlbumStoreState>()(
           if (!existing) {
             existing = { slotId, assetId, crop: createDefaultCrop() };
             spread.assignments.push(existing);
-          } else {
-            if (existing.assetId !== assetId) {
-              existing.assetId = assetId;
-              existing.crop = createDefaultCrop();
-            }
+          } else if (existing.assetId !== assetId) {
+            existing.assetId = assetId;
+            existing.crop = createDefaultCrop();
+          }
+          if (assetId === null && state.croppingSlotId === slotId) {
+            state.croppingSlotId = null;
           }
           recomputeUsedCounts(state.project);
         }),
@@ -522,12 +716,16 @@ export const useAlbumStore = create<AlbumStoreState>()(
           b.assetId = tempAssetId;
           b.crop = tempCrop;
           recomputeUsedCounts(state.project);
+          state.statusMessage = 'Đã hoán đổi 2 ảnh trên trang';
         }),
 
-      updateSlotCrop: (slotId, cropPatch) =>
+      updateSlotCrop: (slotId, cropPatch, recordHistory = true) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
+          if (recordHistory) {
+            pushHistory(state);
+          }
           let existing = spread.assignments.find((a) => a.slotId === slotId);
           if (!existing) {
             existing = { slotId, assetId: null, crop: createDefaultCrop() };
@@ -550,24 +748,33 @@ export const useAlbumStore = create<AlbumStoreState>()(
           }
         }),
 
-      setGapPercent: (gap) =>
+      setGapPercent: (gap, recordHistory = true) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
+          if (recordHistory) {
+            pushHistory(state);
+          }
           spread.gapPercent = Math.max(0, Math.min(6, gap));
         }),
 
-      setPaddingPercent: (padding) =>
+      setPaddingPercent: (padding, recordHistory = true) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
+          if (recordHistory) {
+            pushHistory(state);
+          }
           spread.paddingPercent = Math.max(0, Math.min(12, padding));
         }),
 
-      setBackgroundColor: (color) =>
+      setBackgroundColor: (color, recordHistory = true) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
-          if (!spread) return;
+          if (!spread || spread.backgroundColor === color) return;
+          if (recordHistory) {
+            pushHistory(state);
+          }
           spread.backgroundColor = color;
         }),
 
@@ -590,7 +797,7 @@ export const useAlbumStore = create<AlbumStoreState>()(
         set((state) => {
           pushHistory(state);
 
-          // If there is a single completely empty spread, reuse it first
+          // If there is a completely empty spread, reuse it first
           const firstEmptyIdx = state.project.spreads.findIndex((s) =>
             s.assignments.every((a) => a.assetId === null)
           );
@@ -598,7 +805,14 @@ export const useAlbumStore = create<AlbumStoreState>()(
           let prevTemplateId: string | undefined;
 
           groups.forEach((group, gIdx) => {
-            const match = matchBestTemplate(group, state.templates, spreadAspect, prevTemplateId);
+            const preferMirrored = gIdx % 2 === 1;
+            const match = matchBestTemplate(
+              group,
+              state.templates,
+              spreadAspect,
+              prevTemplateId,
+              preferMirrored
+            );
             if (!match) return;
             prevTemplateId = match.template.id;
 
@@ -657,12 +871,16 @@ export const useAlbumStore = create<AlbumStoreState>()(
           spread.typoLayers.push(layer);
         }),
 
-      updateTypoLayer: (id, patch) =>
+      updateTypoLayer: (id, patch, recordHistory = true) =>
         set((state) => {
           const spread = getActiveSpreadMut(state);
           if (!spread) return;
           const layer = spread.typoLayers.find((t) => t.id === id);
-          if (layer) Object.assign(layer, patch);
+          if (!layer) return;
+          if (recordHistory) {
+            pushHistory(state);
+          }
+          Object.assign(layer, patch);
         }),
 
       removeTypoLayer: (id) =>
@@ -676,11 +894,17 @@ export const useAlbumStore = create<AlbumStoreState>()(
           }
         }),
 
+      commitHistory: () =>
+        set((state) => {
+          pushHistory(state);
+        }),
+
       undo: () =>
         set((state) => {
           const prev = state.history.pop();
           if (!prev) return;
           state.future.push(cloneSnapshot(state.project));
+          state.project.preset = prev.preset;
           state.project.spreads = prev.spreads;
           state.project.activeSpreadId = prev.activeSpreadId;
           state.croppingSlotId = null;
@@ -693,6 +917,7 @@ export const useAlbumStore = create<AlbumStoreState>()(
           const next = state.future.pop();
           if (!next) return;
           state.history.push(cloneSnapshot(state.project));
+          state.project.preset = next.preset;
           state.project.spreads = next.spreads;
           state.project.activeSpreadId = next.activeSpreadId;
           state.croppingSlotId = null;

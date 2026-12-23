@@ -1,12 +1,55 @@
 import React from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useAlbumStore } from '@/store/useAlbumStore';
-import { resolveSpreadSlots } from '@/utils/layoutMatcher';
+import { computeEffectiveDpi, resolveSpreadSlots } from '@/utils/layoutMatcher';
 import { isTypoTouchingGutter, recolorSvgContent, svgToDataUri } from '@/utils/typoLibrary';
+import type { CropState, PhotoAsset } from '@/types/album';
 
 interface PreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
+}
+
+function getCroppedImgStyle(
+  asset: PhotoAsset,
+  slotW: number,
+  slotH: number,
+  spreadAspect: number,
+  crop: CropState
+): React.CSSProperties {
+  const imgRatio = asset.width / Math.max(1, asset.height);
+  const slotRatio = (slotW / Math.max(0.01, slotH)) * spreadAspect;
+
+  let baseW = 100;
+  let baseH = 100;
+  if (imgRatio > slotRatio) {
+    baseH = 100;
+    baseW = (imgRatio / slotRatio) * 100;
+  } else {
+    baseW = 100;
+    baseH = (slotRatio / imgRatio) * 100;
+  }
+
+  const scale = Math.max(1, Math.min(4, crop.scale));
+  const renderW = baseW * scale;
+  const renderH = baseH * scale;
+  const overflowX = Math.max(0, renderW - 100);
+  const overflowY = Math.max(0, renderH - 100);
+  const offX = Math.max(-0.5, Math.min(0.5, crop.offsetX));
+  const offY = Math.max(-0.5, Math.min(0.5, crop.offsetY));
+
+  const left = (100 - renderW) / 2 + offX * overflowX;
+  const top = (100 - renderH) / 2 + offY * overflowY;
+
+  return {
+    position: 'absolute',
+    left: `${left}%`,
+    top: `${top}%`,
+    width: `${renderW}%`,
+    height: `${renderH}%`,
+    maxWidth: 'none',
+    maxHeight: 'none',
+  };
 }
 
 export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) => {
@@ -34,7 +77,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) =
               Xem trước toàn bộ Album ({project.spreads.length} trang đôi)
             </h2>
             <p className="text-[11px] text-[#8B8B95]">
-              Khổ {project.preset.name} • {project.preset.dpi} DPI • Click vào trang đôi để chỉnh sửa
+              Khổ {project.preset.name} • {project.preset.dpi} DPI • Hiển thị chính xác Crop & Typo • Click vào trang đôi để chỉnh sửa
             </p>
           </div>
           <button
@@ -57,6 +100,17 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) =
                 isTypoTouchingGutter(t, project.preset)
               );
 
+              let lowDpiCount = 0;
+              for (const slot of slots) {
+                const assign = spread.assignments.find((a) => a.slotId === slot.id);
+                const asset = assign?.assetId
+                  ? project.assets.find((a) => a.id === assign.assetId)
+                  : undefined;
+                if (asset && computeEffectiveDpi(asset, slot, project.preset, assign?.crop) < 180) {
+                  lowDpiCount++;
+                }
+              }
+
               return (
                 <button
                   key={spread.id}
@@ -78,12 +132,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) =
                       backgroundColor: spread.backgroundColor,
                     }}
                   >
-                    {/* Slots */}
+                    {/* Slots (sorted by zIndex via resolveSpreadSlots, with exact crop geometry) */}
                     {slots.map((slot) => {
                       const assignment = spread.assignments.find((a) => a.slotId === slot.id);
                       const asset = assignment?.assetId
                         ? project.assets.find((a) => a.id === assignment.assetId)
                         : undefined;
+                      const crop = assignment?.crop ?? { scale: 1, offsetX: 0, offsetY: 0 };
+
                       return (
                         <div
                           key={slot.id}
@@ -100,7 +156,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) =
                             <img
                               src={asset.thumbPath}
                               alt={asset.fileName}
-                              className="w-full h-full object-cover"
+                              style={getCroppedImgStyle(
+                                asset,
+                                slot.resolvedW,
+                                slot.resolvedH,
+                                aspect,
+                                crop
+                              )}
                             />
                           )}
                         </div>
@@ -152,9 +214,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) =
                     })}
 
                     {/* Center fold line */}
-                    <div
-                      className="absolute inset-y-0 left-1/2 -translate-x-px w-0 border-l border-dashed border-[#EF4444]/60 pointer-events-none"
-                    />
+                    <div className="absolute inset-y-0 left-1/2 -translate-x-px w-0 border-l border-dashed border-[#EF4444]/60 pointer-events-none" />
                   </div>
 
                   <div className="mt-2 flex items-center justify-between gap-2 text-xs">
@@ -164,7 +224,16 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ isOpen, onClose }) =
                         <span className="ml-1.5 text-[10px] text-[#D4A853]">(Custom)</span>
                       )}
                     </span>
-                    <div className="flex items-center gap-1.5 text-[10px] text-[#8B8B95]">
+                    <div className="flex items-center gap-2 text-[10px] text-[#8B8B95]">
+                      {lowDpiCount > 0 && (
+                        <span
+                          className="flex items-center gap-0.5 text-[#F59E0B]"
+                          title="Có ảnh độ phân giải thấp (< 180 DPI)"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          {lowDpiCount} DPI thấp
+                        </span>
+                      )}
                       {hasGutterWarn && (
                         <span className="flex items-center gap-0.5 text-[#EF4444]">
                           <AlertTriangle className="w-3 h-3" />

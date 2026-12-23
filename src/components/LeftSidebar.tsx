@@ -12,10 +12,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAlbumStore } from '@/store/useAlbumStore';
+import { resolveTextZones } from '@/utils/layoutMatcher';
 import { generateLayoutThumbDataUri } from '@/utils/thumbGenerator';
 import {
   TYPO_PRESETS,
   createTypoFromPreset,
+  getContrastingTypoColor,
+  getSmartTypoPosition,
   isTypoTouchingGutter,
   recolorSvgContent,
   svgToDataUri,
@@ -51,6 +54,7 @@ export const LeftSidebar: React.FC = () => {
   const addTypoLayer = useAlbumStore((s) => s.addTypoLayer);
   const updateTypoLayer = useAlbumStore((s) => s.updateTypoLayer);
   const removeTypoLayer = useAlbumStore((s) => s.removeTypoLayer);
+  const commitHistory = useAlbumStore((s) => s.commitHistory);
   const setStatusMessage = useAlbumStore((s) => s.setStatusMessage);
 
   const filteredTemplates = useMemo(() => {
@@ -58,11 +62,21 @@ export const LeftSidebar: React.FC = () => {
     return templates.filter((t) => t.photoCount === layoutCountFilter);
   }, [templates, layoutCountFilter]);
 
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.id === activeSpread?.templateId),
+    [templates, activeSpread?.templateId]
+  );
+
+  const resolvedZones = useMemo(
+    () => (activeSpread ? resolveTextZones(activeSpread, activeTemplate) : []),
+    [activeSpread, activeTemplate]
+  );
+
   const currentSlotCount = useMemo(() => {
     if (!activeSpread) return 0;
     if (activeSpread.overrideSlots) return activeSpread.overrideSlots.length;
-    return templates.find((t) => t.id === activeSpread.templateId)?.slots.length ?? 0;
-  }, [activeSpread, templates]);
+    return activeTemplate?.slots.length ?? 0;
+  }, [activeSpread, activeTemplate]);
 
   const selectedTypo = useMemo(() => {
     if (!activeSpread || !selectedTypoId) return null;
@@ -71,9 +85,12 @@ export const LeftSidebar: React.FC = () => {
 
   if (!activeSpread) return null;
 
+  const defaultTypoColor = getContrastingTypoColor(activeSpread.backgroundColor);
+
   const handleAddTextTypo = () => {
     const trimmed = newTypoText.trim() || 'Love Story';
     const id = `typo_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const pos = getSmartTypoPosition(activeSpread.typoLayers, resolvedZones);
     addTypoLayer({
       id,
       name: trimmed.slice(0, 22),
@@ -81,9 +98,9 @@ export const LeftSidebar: React.FC = () => {
       text: trimmed,
       fontFamily: 'Georgia, serif',
       fontSize: 32,
-      color: '#1F1F24',
-      x: 26,
-      y: 82,
+      color: defaultTypoColor,
+      x: pos.x,
+      y: pos.y,
       scale: 1,
       rotation: 0,
       opacity: 1,
@@ -100,6 +117,7 @@ export const LeftSidebar: React.FC = () => {
 
     const ext = file.name.toLowerCase();
     const id = `typo_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const pos = getSmartTypoPosition(activeSpread.typoLayers, resolvedZones);
 
     if (ext.endsWith('.svg')) {
       const svgContent = await file.text();
@@ -108,9 +126,9 @@ export const LeftSidebar: React.FC = () => {
         name: file.name.replace(/\.svg$/i, ''),
         type: 'svg',
         svgContent,
-        color: '#1F1F24',
-        x: 26,
-        y: 80,
+        color: defaultTypoColor,
+        x: pos.x,
+        y: pos.y,
         scale: 1,
         rotation: 0,
         opacity: 1,
@@ -130,9 +148,9 @@ export const LeftSidebar: React.FC = () => {
           name: file.name.replace(/\.png$/i, ''),
           type: 'png',
           src: reader.result,
-          color: '#1F1F24',
-          x: 26,
-          y: 80,
+          color: defaultTypoColor,
+          x: pos.x,
+          y: pos.y,
           scale: 1,
           rotation: 0,
           opacity: 1,
@@ -173,7 +191,7 @@ export const LeftSidebar: React.FC = () => {
           <Type className="w-3.5 h-3.5" />
           Typo
           {activeSpread.typoLayers.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-[#D4A853]/20 text-[#D4A853] text-[10px]">
+            <span className="px-1.5 py-0.5 rounded-full bg-[#D4A853]/20 text-[#D4A853] text-[10px] leading-none">
               {activeSpread.typoLayers.length}
             </span>
           )}
@@ -267,7 +285,8 @@ export const LeftSidebar: React.FC = () => {
                   max={5}
                   step={0.1}
                   value={activeSpread.gapPercent}
-                  onChange={(e) => setGapPercent(Number(e.target.value))}
+                  onPointerDown={commitHistory}
+                  onChange={(e) => setGapPercent(Number(e.target.value), false)}
                   className="w-full accent-[#D4A853] h-1.5 bg-[#2E2E35] rounded-lg cursor-pointer"
                 />
               </div>
@@ -282,7 +301,8 @@ export const LeftSidebar: React.FC = () => {
                   max={10}
                   step={0.5}
                   value={activeSpread.paddingPercent}
-                  onChange={(e) => setPaddingPercent(Number(e.target.value))}
+                  onPointerDown={commitHistory}
+                  onChange={(e) => setPaddingPercent(Number(e.target.value), false)}
                   className="w-full accent-[#D4A853] h-1.5 bg-[#2E2E35] rounded-lg cursor-pointer"
                 />
               </div>
@@ -296,7 +316,7 @@ export const LeftSidebar: React.FC = () => {
                   <button
                     key={swatch}
                     type="button"
-                    onClick={() => setBackgroundColor(swatch)}
+                    onClick={() => setBackgroundColor(swatch, true)}
                     title={swatch}
                     className={`w-5 h-5 rounded border transition-transform ${
                       activeSpread.backgroundColor.toLowerCase() === swatch.toLowerCase()
@@ -309,7 +329,8 @@ export const LeftSidebar: React.FC = () => {
                 <input
                   type="color"
                   value={activeSpread.backgroundColor}
-                  onChange={(e) => setBackgroundColor(e.target.value)}
+                  onPointerDown={commitHistory}
+                  onChange={(e) => setBackgroundColor(e.target.value, false)}
                   className="w-5 h-5 rounded bg-transparent border border-[#3E3E48] cursor-pointer p-0"
                   title="Chọn màu nền tùy chỉnh"
                 />
@@ -427,7 +448,12 @@ export const LeftSidebar: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      const layer = createTypoFromPreset(item);
+                      const pos = getSmartTypoPosition(activeSpread.typoLayers, resolvedZones);
+                      const layer = createTypoFromPreset(item, {
+                        color: defaultTypoColor,
+                        x: pos.x,
+                        y: pos.y,
+                      });
                       addTypoLayer(layer);
                       setSelectedTypoId(layer.id);
                       setStatusMessage(`Đã thêm typo: ${item.name}`);
@@ -477,11 +503,16 @@ export const LeftSidebar: React.FC = () => {
                 <input
                   type="text"
                   value={selectedTypo.text ?? ''}
+                  onFocus={commitHistory}
                   onChange={(e) =>
-                    updateTypoLayer(selectedTypo.id, {
-                      text: e.target.value,
-                      name: e.target.value.slice(0, 22) || 'Text',
-                    })
+                    updateTypoLayer(
+                      selectedTypo.id,
+                      {
+                        text: e.target.value,
+                        name: e.target.value.slice(0, 22) || 'Text',
+                      },
+                      false
+                    )
                   }
                   className="w-full bg-[#1E1E22] border border-[#2E2E35] rounded px-2 py-1 text-xs text-[#F2F2F5] focus:outline-none focus:border-[#D4A853]"
                 />
@@ -498,7 +529,7 @@ export const LeftSidebar: React.FC = () => {
                       <button
                         key={swatch}
                         type="button"
-                        onClick={() => updateTypoLayer(selectedTypo.id, { color: swatch })}
+                        onClick={() => updateTypoLayer(selectedTypo.id, { color: swatch }, true)}
                         className={`w-5 h-5 rounded border ${
                           selectedTypo.color.toLowerCase() === swatch.toLowerCase()
                             ? 'border-[#D4A853] scale-110'
@@ -510,7 +541,10 @@ export const LeftSidebar: React.FC = () => {
                     <input
                       type="color"
                       value={selectedTypo.color}
-                      onChange={(e) => updateTypoLayer(selectedTypo.id, { color: e.target.value })}
+                      onPointerDown={commitHistory}
+                      onChange={(e) =>
+                        updateTypoLayer(selectedTypo.id, { color: e.target.value }, false)
+                      }
                       className="w-5 h-5 rounded bg-transparent border border-[#3E3E48] cursor-pointer p-0"
                     />
                   </div>
@@ -529,8 +563,9 @@ export const LeftSidebar: React.FC = () => {
                     max={2.5}
                     step={0.05}
                     value={selectedTypo.scale}
+                    onPointerDown={commitHistory}
                     onChange={(e) =>
-                      updateTypoLayer(selectedTypo.id, { scale: Number(e.target.value) })
+                      updateTypoLayer(selectedTypo.id, { scale: Number(e.target.value) }, false)
                     }
                     className="w-full accent-[#D4A853] h-1"
                   />
@@ -546,8 +581,9 @@ export const LeftSidebar: React.FC = () => {
                     max={180}
                     step={1}
                     value={selectedTypo.rotation}
+                    onPointerDown={commitHistory}
                     onChange={(e) =>
-                      updateTypoLayer(selectedTypo.id, { rotation: Number(e.target.value) })
+                      updateTypoLayer(selectedTypo.id, { rotation: Number(e.target.value) }, false)
                     }
                     className="w-full accent-[#D4A853] h-1"
                   />
@@ -563,8 +599,9 @@ export const LeftSidebar: React.FC = () => {
                     max={1}
                     step={0.05}
                     value={selectedTypo.opacity}
+                    onPointerDown={commitHistory}
                     onChange={(e) =>
-                      updateTypoLayer(selectedTypo.id, { opacity: Number(e.target.value) })
+                      updateTypoLayer(selectedTypo.id, { opacity: Number(e.target.value) }, false)
                     }
                     className="w-full accent-[#D4A853] h-1"
                   />
